@@ -1,0 +1,97 @@
+#!/usr/bin/env bash
+# Pilote du lab APM, à lancer depuis ton Mac.
+# Le dossier du lab est monté dans la VM au même chemin, donc les commandes
+# docker compose tournent dans la VM sur exactement les fichiers que tu édites.
+set -euo pipefail
+
+VM=apm-lab
+LAB_DIR="$(cd "$(dirname "$0")" && pwd)"
+
+# La clé API vient de ta variable de shell DD_API_KEY (saisie avec `read -s`),
+# jamais d'un fichier. Dans la VM, /run est un tmpfs (RAM) : elle disparaît à l'arrêt.
+VM_SECRET_DIR=/run/apm-lab-secrets
+
+# Site Datadog (pas un secret), réglable dans lab.conf.
+DD_SITE=datadoghq.com
+# shellcheck source=lab.conf
+[[ -f "$LAB_DIR/lab.conf" ]] && source "$LAB_DIR/lab.conf"
+
+in_vm() {
+  limactl shell --workdir "$LAB_DIR" "$VM" -- "$@"
+}
+
+compose() {
+  in_vm sudo env DD_SITE="$DD_SITE" docker compose "$@"
+}
+
+# Copie la clé vers la RAM de la VM, via stdin (printf est un builtin : jamais en argument).
+# Sans DD_API_KEY dans le shell, on réutilise la clé déjà en RAM dans la VM (si elle y est).
+push_key() {
+  if [[ -z "${DD_API_KEY:-}" ]]; then
+    if in_vm sudo test -s "$VM_SECRET_DIR/dd_api_key"; then
+      return 0
+    fi
+    echo 'Pas de clé dans la VM. Dans ce terminal : read -s DD_API_KEY && export DD_API_KEY' >&2
+    exit 1
+  fi
+  printf '%s' "$DD_API_KEY" |
+    in_vm sudo sh -c "install -d -m 700 $VM_SECRET_DIR && umask 077 && cat > $VM_SECRET_DIR/dd_api_key"
+}
+
+case "${1:-help}" in
+  vm-create)
+    # Seul le dossier du lab est monté (en écriture) : la VM ne voit pas le reste du home.
+    limactl create --name="$VM" --tty=false \
+      --vm-type=vz --cpus=6 --memory=12 --disk=60 --mount-type=virtiofs \
+      --set ".mounts = [{\"location\": \"$LAB_DIR\", \"writable\": true}]" \
+      template:docker-rootful
+    limactl start "$VM"
+    ;;
+  vm-start) limactl start "$VM" ;;
+  vm-stop)  limactl stop "$VM" ;;
+  shell)    limactl shell --workdir "$LAB_DIR" "$VM" ;;
+  key-delete)
+    in_vm sudo rm -f "$VM_SECRET_DIR/dd_api_key"
+    echo "Clé supprimée de la VM. Fais aussi : unset DD_API_KEY"
+    ;;
+  up)
+    push_key
+    compose up -d --build "${@:2}"
+    # L'Agent ne résout ses secrets qu'au démarrage : on le redémarre pour qu'il relise la clé.
+    # (Seulement s'il existe : au module 01, c'est toi qui l'ajoutes au compose.)
+    if compose config --services | grep -qx datadog-agent; then
+      compose restart datadog-agent
+    fi
+    ;;
+  down)     compose down "${@:2}" ;;
+  restart)  compose restart "${@:2}" ;;
+  ps)       compose ps ;;
+  logs)     compose logs -f --tail=100 "${@:2}" ;;
+  agent)    compose exec datadog-agent agent "${@:2}" ;;
+  status)   compose exec datadog-agent agent status ;;
+  # Imprime la section "APM Agent" jusqu'au titre de section suivant (le soulignement ==== est sauté).
+  apm)      compose exec datadog-agent agent status |
+              awk '/^APM Agent$/{f=1; print; next} f && /^[A-Z][A-Za-z ]+$/{exit} f' ;;
+  flare)    compose exec datadog-agent agent flare "${@:2}" ;;
+  exec)     compose exec "${@:2}" ;;
+  *)
+    cat <<'EOF'
+Usage : ./lab <commande>
+
+  key-delete       supprime la clé de la RAM de la VM
+  vm-create        crée et démarre la VM Lima "apm-lab" (une seule fois)
+  vm-start|vm-stop démarre / arrête la VM
+  shell            ouvre un shell dans la VM, dans le dossier du lab
+  up [svc...]      build + démarre la stack (tout, ou les services donnés)
+  down             arrête et supprime les conteneurs
+  restart [svc]    redémarre un ou plusieurs services
+  ps               état des conteneurs
+  logs [svc]       suit les logs
+  status           `agent status` complet
+  apm              juste la section APM de `agent status`
+  agent <args>     n'importe quelle commande `agent` (ex : ./lab agent config)
+  flare [case]     envoie un flare
+  exec <svc> <cmd> exécute une commande dans un conteneur
+EOF
+    ;;
+esac

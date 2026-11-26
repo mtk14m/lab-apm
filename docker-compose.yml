@@ -1,0 +1,67 @@
+# Bits Shop : la boutique de démo du lab APM.
+# gateway (TS) -> catalog (JS ESM) + orders (TS) -> postgres / redis
+# Aucun service n'est instrumenté au départ : c'est ton premier exercice.
+name: apm-lab
+
+services:
+  # ── MODULE 01 : écris ici le service `datadog-agent` ──
+  # Consignes : parcours/module-01-agent.md (étape 3).
+  # Pas encore d'APM ni de logs : ce sera le module 02.
+
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: shop
+      POSTGRES_PASSWORD: shop
+      POSTGRES_DB: shop
+    volumes:
+      - ./db/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U shop"]
+      interval: 5s
+      retries: 10
+
+  redis:
+    image: redis:7
+
+  catalog:
+    build: ./services/catalog
+    environment:
+      DATABASE_URL: postgresql://shop:shop@postgres:5432/shop
+      REDIS_URL: redis://redis:6379/0
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_started
+
+  orders:
+    build: ./services/orders
+    environment:
+      DATABASE_URL: postgresql://shop:shop@postgres:5432/shop
+      CATALOG_URL: http://catalog:5000
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  gateway:
+    build: ./services/gateway
+    environment:
+      CATALOG_URL: http://catalog:5000
+      ORDERS_URL: http://orders:8080
+    ports:
+      - "3000:3000"
+    depends_on:
+      - catalog
+      - orders
+
+  loadgen:
+    image: node:22-slim
+    command: ["node", "/loadgen/loadgen.mjs"]
+    environment:
+      TARGET_URL: http://gateway:3000
+      RPS: "2"
+    volumes:
+      - ./services/loadgen:/loadgen:ro
+    depends_on:
+      - gateway
