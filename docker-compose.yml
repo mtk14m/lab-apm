@@ -4,10 +4,23 @@
 name: apm-lab
 
 services:
-  # ── MODULE 01 : écris ici le service `datadog-agent` ──
-  # Consignes : parcours/module-01-agent.md (étape 3).
-  # Pas encore d'APM ni de logs : ce sera le module 02.
-
+  datadog-agent:
+    image: gcr.io/datadoghq/agent:7.85.5
+    container_name: dd-agent
+    environment:
+      - DD_API_KEY=ENC[file@/run/apm-lab-secrets/dd_api_key]
+      - DD_SECRET_BACKEND_COMMAND=/readsecret_multiple_providers.sh
+      - DD_SITE=${DD_SITE}
+      - DD_HOSTNAME=apm-lab-vps
+      - DD_TAGS=team:apm-lab
+      - DD_APM_ENABLED=true
+      - DD_APM_NON_LOCAL_TRAFFIC=true
+      - DD_LOGS_ENABLED=false
+    volumes:
+      - /run/apm-lab-secrets/dd_api_key:/run/apm-lab-secrets/dd_api_key:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - /proc/:/host/proc/:ro
+      - /sys/fs/cgroup/:/host/sys/fs/cgroup:ro
   postgres:
     image: postgres:16
     environment:
